@@ -32,6 +32,7 @@ class TorchABC(abc.ABC):
             Arbitrary keyword arguments.
         """
         super().__init__()
+        self.state: dict[str, Any] = {}
         if device is not None:
             self.device = torch.device(device)
         elif torch.cuda.is_available():
@@ -43,7 +44,6 @@ class TorchABC(abc.ABC):
         self.logger = logger
         self.hparams = hparams.copy() if hparams else {}
         self.__dict__.update(kwargs)
-        self.state = {}
 
     def train(self, epochs: int, gas: int = 1, mas: Optional[int] = None, 
               on: str = 'train', val: str = 'val', out: Optional[str] = None) -> None:
@@ -79,9 +79,11 @@ class TorchABC(abc.ABC):
                     "Please set self.scheduler.metric = 'name' where name is " \
                     "one of the keys returned by `self.metrics`."
                 )
+        start_epoch = self.state.get("epoch", 0)
+        self.state.setdefault("step", 0)
         mas = mas or gas
         losses = deque(maxlen=mas)
-        for epoch in range(1, 1 + epochs):
+        for epoch in range(start_epoch + 1, start_epoch + 1 + epochs):
             self.network.train()
             self.optimizer.zero_grad()            
             for i, (inputs, targets) in enumerate(self.dataloaders[on], start=1):
@@ -89,18 +91,19 @@ class TorchABC(abc.ABC):
                 outputs = self.network(inputs)
                 loss = self.loss(outputs, targets, self.hparams)
                 self.backward(loss, gas)
+                self.state["step"] += 1
                 losses.append(self.detach(loss))
                 if i % gas == 0:
                     self.optimizer.step()
                     self.optimizer.zero_grad()
                 if i % mas == 0:
                     train_metrics = self.metrics(losses, self.hparams)
-                    train_log = {"epoch": epoch, "batch": i}
+                    train_log = {"epoch": epoch, "batch": i, "step": self.state["step"]}
                     train_log.update(train_metrics)
                     self.logger({on + "/" + k: v for k, v in train_log.items()})
             if val:
                 val_metrics = self.eval(on=val)
-                val_log = {"epoch": epoch}
+                val_log = {"epoch": epoch, "step": self.state["step"]}
                 val_log.update(val_metrics)
             if self.scheduler:
                 if isinstance(self.scheduler, ReduceLROnPlateau):
@@ -428,10 +431,10 @@ class TorchABC(abc.ABC):
         checkpoint : str
             The path of the checkpoint.
         """
-        checkpoint = torch.load(checkpoint, map_location='cpu')
-        self.state = checkpoint['state']
-        self.network.load_state_dict(checkpoint['network_state_dict'])
+        state = torch.load(checkpoint, map_location='cpu')
+        self.state = state['state']
+        self.network.load_state_dict(state['network_state_dict'])
         self.network.to(self.device)
-        self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
-        if checkpoint['scheduler_state_dict']:
-            self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+        self.optimizer.load_state_dict(state['optimizer_state_dict'])
+        if state['scheduler_state_dict']:
+            self.scheduler.load_state_dict(state['scheduler_state_dict'])
