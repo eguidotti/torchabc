@@ -181,3 +181,4 @@ assets
 wandb
 mnist.pth
 template.py
+uv.lock
