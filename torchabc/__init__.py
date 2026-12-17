@@ -7,7 +7,7 @@ from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler, ReduceLROnPlateau
 from functools import cached_property
 from collections import deque
-from typing import Any, Iterable, Union, Callable
+from typing import Any, Iterable, Optional, Union, Callable
 
 
 class TorchABC(abc.ABC):
@@ -15,8 +15,8 @@ class TorchABC(abc.ABC):
     A simple abstract class for training and inference in PyTorch.
     """
 
-    def __init__(self, device: Union[str, torch.device] = None, logger: Callable = print, 
-                 hparams: dict = None, **kwargs) -> None:
+    def __init__(self, device: Optional[Union[str, torch.device]] = None, logger: Callable = print, 
+                 hparams: Optional[dict] = None, **kwargs) -> None:
         """Initialize the model.
 
         Parameters
@@ -45,8 +45,8 @@ class TorchABC(abc.ABC):
         self.__dict__.update(kwargs)
         self.state = {}
 
-    def train(self, epochs: int, gas: int = 1, mas: int = None, 
-              on: str = 'train', val: str = 'val', out: str = None) -> None:
+    def train(self, epochs: int, gas: int = 1, mas: Optional[int] = None, 
+              on: str = 'train', val: str = 'val', out: Optional[str] = None) -> None:
         """Train the model.
         
         Parameters
@@ -307,7 +307,7 @@ class TorchABC(abc.ABC):
         """
         pass
 
-    def checkpoint(self, metrics: dict[str, Any], out: str):
+    def checkpoint(self, metrics: dict[str, Any], out: Optional[str]):
         """The checkpointing step.
 
         Perform checkpointing at the end of each epoch.
@@ -371,7 +371,9 @@ class TorchABC(abc.ABC):
         elif isinstance(data, list):
             return [self.move(item) for item in data]
         elif isinstance(data, tuple):
-            return tuple(self.move(item) for item in data)
+            items = (self.move(item) for item in data)
+            # Preserve NamedTuple subclasses instead of collapsing them to a plain tuple.
+            return type(data)(*items) if hasattr(data, '_fields') else tuple(items)
         elif isinstance(data, dict):
             return {key: self.move(value) for key, value in data.items()}
         else:
@@ -395,7 +397,9 @@ class TorchABC(abc.ABC):
         elif isinstance(data, list):
             return [self.detach(item) for item in data]
         elif isinstance(data, tuple):
-            return tuple(self.detach(item) for item in data)
+            items = (self.detach(item) for item in data)
+            # Preserve NamedTuple subclasses instead of collapsing them to a plain tuple.
+            return type(data)(*items) if hasattr(data, '_fields') else tuple(items)
         elif isinstance(data, dict):
             return {key: self.detach(value) for key, value in data.items()}
         else:
