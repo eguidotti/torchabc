@@ -9,6 +9,8 @@ from functools import cached_property
 from collections import deque
 from typing import Any, Iterable, Optional, Union, Callable
 
+from .profiler import Profiler
+
 
 class TorchABC(abc.ABC):
     """
@@ -46,7 +48,8 @@ class TorchABC(abc.ABC):
         self.__dict__.update(kwargs)
 
     def train(self, epochs: int, gas: int = 1, mas: Optional[int] = None, 
-              on: str = 'train', val: str = 'val', out: Optional[str] = None) -> None:
+              on: str = 'train', val: str = 'val', out: Optional[str] = None,
+              profile: bool = False) -> None:
         """Train the model.
         
         Parameters
@@ -65,6 +68,10 @@ class TorchABC(abc.ABC):
             The name of an optional dataloader to use for validation.
         out : str, optional
             The output path to save checkpoints.
+        profile : bool, optional
+            If True, log `<on>/time/load`, `<on>/time/forward` and `<on>/time/backward`. 
+            Uses device timing events when available, so it adds negligible overhead 
+            besides one synchronization every `mas` batches.
         """
         self.network.to(self.device)
         if isinstance(self.scheduler, ReduceLROnPlateau):
@@ -79,32 +86,50 @@ class TorchABC(abc.ABC):
                     "Please set self.scheduler.metric = 'name' where name is " \
                     "one of the keys returned by `self.metrics`."
                 )
+
         start_epoch = self.state.get("epoch", 0)
         self.state.setdefault("step", 0)
         mas = mas or gas
         losses = deque(maxlen=mas)
         for epoch in range(start_epoch + 1, start_epoch + 1 + epochs):
             self.network.train()
-            self.optimizer.zero_grad()            
+            self.optimizer.zero_grad()
+            profiler = Profiler(self.device) if profile else None
+            if profiler:
+                profiler.reset()
+
             for i, (inputs, targets) in enumerate(self.dataloaders[on], start=1):
+                if profiler:
+                    profiler.lap('load')
+
                 inputs, targets = self.move((inputs, targets))
                 outputs = self.network(inputs)
+                if profiler:
+                    profiler.lap('forward')
+
                 loss = self.loss(outputs, targets, self.hparams)
                 self.backward(loss, gas)
                 self.state["step"] += 1
-                losses.append(self.detach(loss))
                 if i % gas == 0:
                     self.optimizer.step()
                     self.optimizer.zero_grad()
+                if profiler:
+                    profiler.lap('backward')
+
+                losses.append(self.detach(loss))
                 if i % mas == 0:
                     train_metrics = self.metrics(losses, self.hparams)
                     train_log = {"epoch": epoch, "batch": i, "step": self.state["step"]}
                     train_log.update(train_metrics)
+                    if profiler:
+                        train_log.update(profiler.flush())
                     self.logger({on + "/" + k: v for k, v in train_log.items()})
+
             if val:
-                val_metrics = self.eval(on=val)
+                val_metrics = self.eval(on=val, profile=profile)
                 val_log = {"epoch": epoch, "step": self.state["step"]}
                 val_log.update(val_metrics)
+
             if self.scheduler:
                 if isinstance(self.scheduler, ReduceLROnPlateau):
                     self.scheduler.step(val_metrics[self.scheduler.metric])
@@ -112,18 +137,23 @@ class TorchABC(abc.ABC):
                 else:
                     self.scheduler.step()
                     val_log.update({"lr": self.scheduler.get_last_lr()})
+
             if val:
                 self.logger({val + "/" + k: v for k, v in val_log.items()})
+
             if self.checkpoint(val_metrics if val else {}, out):
                 break
 
-    def eval(self, on: str) -> dict[str, float]:
+    def eval(self, on: str, profile: bool = False) -> dict[str, float]:
         """Evaluate the model.
 
         Parameters
         ----------
         on : str
             The name of the dataloader to evaluate on.
+        profile : bool, optional
+            If True, include `time/load` and `time/forward` in the returned dict
+            (no backward pass happens during evaluation).
         
         Returns
         -------
@@ -133,13 +163,28 @@ class TorchABC(abc.ABC):
         losses = deque()
         self.network.eval()
         self.network.to(self.device)
+        profiler = Profiler(self.device) if profile else None
         with torch.no_grad():
+            if profiler:
+                profiler.reset()
+
             for inputs, targets in self.dataloaders[on]:
+                if profiler:
+                    profiler.lap('load')
+
                 inputs, targets = self.move((inputs, targets))
                 outputs = self.network(inputs)
+                if profiler:
+                    profiler.lap('forward')
+
                 loss = self.loss(outputs, targets, self.hparams)
                 losses.append(self.detach(loss))
-        return self.metrics(losses, self.hparams)
+
+        metrics = self.metrics(losses, self.hparams)
+        if profiler:
+            metrics.update(profiler.flush())
+
+        return metrics
 
     def __call__(self, samples: Iterable[Any]) -> Any:
         """Predict raw samples.

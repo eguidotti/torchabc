@@ -4,7 +4,7 @@
 
 The core of the package is the `TorchABC` class. This class defines the abstract training and inference workflows and must be subclassed to implement a concrete logic.
 
-This package has no extra dependencies beyond PyTorch and it consists of a simple self-contained file. It is ideal for research, prototyping, and teaching.
+This package has no extra dependencies beyond PyTorch. It is designed for research, prototyping, and teaching.
 
 ## Structure
 
@@ -264,18 +264,20 @@ model = MyModel()
 
 ### Training
 
-Train the model for 5 epochs using the `train` and `val` dataloaders.
+Train the model for 5 epochs using the `train` and `val` dataloaders. Pass `profile=True`
+to additionally log per-batch timing metrics (`time/load`, `time/forward`, `time/backward`).
 
 ```python
-model.train(epochs=5, on="train", val="val")
+model.train(epochs=5, on="train", val="val", profile=True)
 ```
 
 ### Evaluation
 
-Evaluate on the `test` dataloader and return metrics.
+Evaluate on the `test` dataloader and return metrics. Pass `profile=True` to additionally
+include `time/load` and `time/forward` in the returned dict.
 
 ```python
-metrics = model.eval(on="test")
+metrics = model.eval(on="test", profile=True)
 ```
 
 ### Checkpoints
@@ -306,13 +308,13 @@ Get started with simple self-contained examples:
 Install the dependencies
 
 ```
-poetry install --with examples
+uv sync --extra examples
 ```
 
 Run the examples by replacing `<name>` with one of the filenames in the [examples](https://github.com/eguidotti/torchabc/tree/main/examples) folder
 
 ```
-poetry run python examples/<name>.py
+uv run --extra examples python examples/<name>.py
 ```
 
 ## Contribute
